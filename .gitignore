@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+
+# Environment & Local Data
+.env
+*.db
+*.sqlite
+*.sqlite3
+
+# IDEs & Tools
+.vscode/
+.idea/
+.sf/

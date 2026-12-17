@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Real-Time Chat Test Client</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --system: #fbbf24;
+      --error: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+    .app {
+      width: 100%;
+      max-width: 760px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    h1 { margin: 0; font-size: 1.25rem; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    input, button {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.95rem;
+    }
+    input { flex: 1; min-width: 140px; }
+    button {
+      background: var(--accent);
+      color: #082f49;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+    }
+    button.secondary {
+      background: #475569;
+      color: var(--text);
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .meta {
+      font-size: 0.85rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    #messages {
+      height: 360px;
+      overflow-y: auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .msg { line-height: 1.4; word-break: break-word; }
+    .msg .sender { font-weight: 600; color: var(--accent); }
+    .msg .time { font-size: 0.75rem; color: var(--muted); margin-left: 6px; }
+    .msg.system { color: var(--system); font-style: italic; font-size: 0.9rem; }
+    .msg.error { color: var(--error); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <h1>Real-Time Chat Backend — Test Client</h1>
+
+    <div class="row">
+      <input id="username" type="text" placeholder="Username (e.g. alice)" value="alice" maxlength="32" />
+      <input id="room" type="text" placeholder="Room (e.g. general)" value="general" maxlength="50" />
+      <button id="connectBtn" type="button">Connect</button>
+      <button id="disconnectBtn" type="button" class="secondary" disabled>Disconnect</button>
+    </div>
+
+    <div class="meta">
+      <span id="status">Disconnected</span>
+      <span id="users">Active users: —</span>
+    </div>
+
+    <div id="messages" aria-live="polite"></div>
+
+    <form id="chatForm" class="row">
+      <input id="messageInput" type="text" placeholder="Type a message..." maxlength="1000" disabled />
+      <button id="sendBtn" type="submit" disabled>Send</button>
+    </form>
+  </main>
+
+  <script>
+    let socket = null;
+
+    const usernameEl = document.getElementById("username");
+    const roomEl = document.getElementById("room");
+    const connectBtn = document.getElementById("connectBtn");
+    const disconnectBtn = document.getElementById("disconnectBtn");
+    const statusEl = document.getElementById("status");
+    const usersEl = document.getElementById("users");
+    const messagesEl = document.getElementById("messages");
+    const chatForm = document.getElementById("chatForm");
+    const messageInput = document.getElementById("messageInput");
+    const sendBtn = document.getElementById("sendBtn");
+
+    function setConnectedState(connected) {
+      connectBtn.disabled = connected;
+      disconnectBtn.disabled = !connected;
+      messageInput.disabled = !connected;
+      sendBtn.disabled = !connected;
+      usernameEl.disabled = connected;
+      roomEl.disabled = connected;
+    }
+
+    function appendSystem(text, className = "system") {
+      const div = document.createElement("div");
+      div.className = `msg ${className}`;
+      div.textContent = text;
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function appendChatMessage(msg) {
+      const div = document.createElement("div");
+      div.className = "msg";
+
+      const sender = document.createElement("span");
+      sender.className = "sender";
+      sender.textContent = msg.sender;
+
+      const time = document.createElement("span");
+      time.className = "time";
+      time.textContent = new Date(msg.created_at).toLocaleTimeString();
+
+      const body = document.createElement("span");
+      body.textContent = `: ${msg.content}`;
+
+      div.appendChild(sender);
+      div.appendChild(body);
+      div.appendChild(time);
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    connectBtn.addEventListener("click", () => {
+      const username = usernameEl.value.trim();
+      const room = roomEl.value.trim();
+      if (!username || !room) {
+        appendSystem("Enter both username and room.", "error");
+        return;
+      }
+
+      messagesEl.innerHTML = "";
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const url = `${protocol}//${window.location.host}/ws/${encodeURIComponent(room)}?username=${encodeURIComponent(username)}`;
+
+      socket = new WebSocket(url);
+      statusEl.textContent = "Connecting...";
+
+      socket.addEventListener("open", () => {
+        statusEl.textContent = `Connected to #${room} as ${username}`;
+        setConnectedState(true);
+        messageInput.focus();
+      });
+
+      socket.addEventListener("message", (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === "history") {
+          for (const msg of data.messages) {
+            appendChatMessage(msg);
+          }
+        } else if (data.type === "message") {
+          appendChatMessage(data);
+        } else if (data.type === "system") {
+          appendSystem(data.message, "system");
+          usersEl.textContent = `Active users: ${data.active_users.join(", ") || "—"}`;
+        } else if (data.type === "error") {
+          appendSystem(data.detail, "error");
+        }
+      });
+
+      socket.addEventListener("close", (event) => {
+        statusEl.textContent = event.reason ? `Disconnected (${event.reason})` : "Disconnected";
+        usersEl.textContent = "Active users: —";
+        setConnectedState(false);
+        socket = null;
+      });
+    });
+
+    disconnectBtn.addEventListener("click", () => {
+      if (socket) socket.close();
+    });
+
+    chatForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const content = messageInput.value.trim();
+      if (!content || !socket || socket.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({ content }));
+      messageInput.value = "";
+    });
+  </script>
+</body>
+</html>
