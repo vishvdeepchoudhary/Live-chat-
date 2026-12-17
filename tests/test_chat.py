@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.config import resolve_database_path
 from app.main import create_app
 
 
@@ -123,3 +124,32 @@ def test_invalid_websocket_payload_returns_error_without_disconnect(
         msg = ws.receive_json()
         assert msg["type"] == "message"
         assert msg["content"] == "Recovered!"
+
+
+def test_serve_index_page(client: TestClient) -> None:
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Real-Time Chat Backend" in response.text
+
+
+def test_resolve_database_path_for_vercel(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VERCEL", "1")
+    assert resolve_database_path("chat.db") == "/tmp/chat.db"
+    assert resolve_database_path("/tmp/custom.db") == "/tmp/custom.db"
+    assert resolve_database_path(":memory:") == ":memory:"
+
+    monkeypatch.delenv("VERCEL")
+    assert resolve_database_path("chat.db") == "chat.db"
+
+
+def test_lazy_state_initialization_without_lifespan(tmp_path: Path) -> None:
+    import asyncio
+
+    db_file = tmp_path / "nested" / "lazy_chat.db"
+    app = create_app(db_path=str(db_file))
+    client = TestClient(app)
+    res = client.get("/api/rooms")
+    assert res.status_code == 200
+    assert res.json() == []
+    assert db_file.exists()
+    asyncio.run(app.state.db.close())

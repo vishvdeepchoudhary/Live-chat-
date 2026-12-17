@@ -1,5 +1,6 @@
 """FastAPI application entrypoint with REST and WebSocket endpoints."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -8,7 +9,7 @@ from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
 
-from app.config import settings
+from app.config import resolve_database_path, settings
 from app.connection_manager import ConnectionManager
 from app.database import ChatDatabase
 from app.models import IncomingMessage, RoomHistoryResponse, RoomSummary
@@ -18,14 +19,27 @@ STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 def create_app(db_path: str | None = None) -> FastAPI:
     """Create and configure a FastAPI chat application instance."""
-    resolved_db_path = db_path or settings.database_path
+    resolved_db_path = resolve_database_path(db_path or settings.database_path)
+    init_lock: asyncio.Lock | None = None
+
+    async def ensure_state() -> tuple[ChatDatabase, ConnectionManager]:
+        nonlocal init_lock
+        if hasattr(app.state, "db") and hasattr(app.state, "manager"):
+            return app.state.db, app.state.manager
+        if init_lock is None:
+            init_lock = asyncio.Lock()
+        async with init_lock:
+            if not hasattr(app.state, "manager"):
+                app.state.manager = ConnectionManager()
+            if not hasattr(app.state, "db"):
+                db = ChatDatabase(resolved_db_path)
+                await db.connect()
+                app.state.db = db
+            return app.state.db, app.state.manager
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        db = ChatDatabase(resolved_db_path)
-        await db.connect()
-        app.state.db = db
-        app.state.manager = ConnectionManager()
+        db, _ = await ensure_state()
         try:
             yield
         finally:
@@ -46,7 +60,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.get("/api/rooms", response_model=list[RoomSummary])
     async def get_rooms() -> list[RoomSummary]:
         """List rooms that have persisted chat history."""
-        db: ChatDatabase = app.state.db
+        db, _ = await ensure_state()
         return await db.list_rooms()
 
     @app.get("/api/rooms/{room_id}/messages", response_model=RoomHistoryResponse)
@@ -55,7 +69,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         limit: int = Query(default=settings.default_history_limit, ge=1, le=200),
     ) -> RoomHistoryResponse:
         """Fetch recent persisted messages for a room."""
-        db: ChatDatabase = app.state.db
+        db, _ = await ensure_state()
         messages = await db.get_recent_messages(room_id.strip(), limit=limit)
         return RoomHistoryResponse(room_id=room_id.strip(), messages=messages)
 
@@ -76,8 +90,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
             )
             return
 
-        db: ChatDatabase = app.state.db
-        manager: ConnectionManager = app.state.manager
+        db, manager = await ensure_state()
 
         await manager.connect(clean_room, websocket, clean_user)
 

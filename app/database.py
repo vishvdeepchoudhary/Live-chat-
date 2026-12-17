@@ -1,6 +1,7 @@
 """Async SQLite persistence layer for chat rooms and messages."""
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import aiosqlite
 
@@ -16,10 +17,18 @@ class ChatDatabase:
 
     async def connect(self) -> None:
         """Open the database connection and ensure required tables exist."""
+        if self._conn is not None:
+            return
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.db_path)
         self._conn.row_factory = aiosqlite.Row
         if self.db_path != ":memory:":
-            await self._conn.execute("PRAGMA journal_mode=WAL;")
+            try:
+                await self._conn.execute("PRAGMA journal_mode=WAL;")
+            except aiosqlite.Error:
+                # Serverless / tmpfs mounts may disallow WAL; fall back to default journal mode.
+                pass
         await self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS messages (
